@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 import pytest
 import requests
+from playwright.sync_api import Page, expect
 
 # Import the Calculation model for direct model tests.
 from app.models.calculation import Calculation
@@ -39,6 +40,26 @@ def register_and_login(base_url: str, user_data: dict) -> dict:
     login_response = requests.post(login_url, json=login_payload)
     assert login_response.status_code == 200, f"Login failed: {login_response.text}"
     return login_response.json()
+
+def fill_registration_form(page: Page, user_data: dict):
+    """
+    Fills the registration form fields on the page with provided user data.
+    """
+    page.fill("#username", user_data["username"])
+    page.fill("#email", user_data["email"])
+    page.fill("#first_name", user_data["first_name"])
+    page.fill("#last_name", user_data["last_name"])
+    page.fill("#password", user_data["password"])
+    page.fill("#confirm_password", user_data["confirm_password"])
+
+def register_via_ui(page: Page, base_url: str, user_data: dict):
+    """
+    Registers a new user via the UI using Playwright.
+    """
+    page.goto(f"{base_url}/register")
+    fill_registration_form(page, user_data)
+    page.click("button[type='submit']")
+    expect(page.locator("#successAlert")).to_be_visible()
 
 # ---------------------------------------------------------------------------
 # Health and Auth Endpoint Tests
@@ -318,3 +339,58 @@ def test_model_division():
     with pytest.raises(ValueError):
         calc_zero = Calculation.create("division", dummy_user_id, [100, 0])
         calc_zero.get_result()
+
+# ---------------------------------------------------------------------------
+# Front-End Positive Tests (Playwright)
+# ---------------------------------------------------------------------------
+
+def test_ui_register_with_valid_data(page: Page, base_url: str):
+    """
+    Test user registration via the UI with valid data.
+    """
+    user_data = {
+        "first_name": "Ui",
+        "last_name": "Register",
+        "email": f"ui.register{uuid4()}@example.com",
+        "username": f"ui_register_{uuid4()}",
+        "password": "SecurePass123!",
+        "confirm_password": "SecurePass123!"
+    }
+    page.goto(f"{base_url}/register")
+    
+    # Fill in the form and submit
+    with page.expect_response(lambda r: r.url.endswith("/auth/register")) as response_info:
+        fill_registration_form(page, user_data)
+        page.click("button[type='submit']")
+    assert response_info.value.status == 201, f"Expected 201 but got {response_info.value.status}"
+    expect(page.locator("#successMessage")).to_contain_text("Registration successful")
+
+def test_ui_login_with_correct_credentials(page: Page, base_url: str):
+    """
+    Test the login functionality via the UI with correct credentials.
+    """
+    user_data = {
+        "first_name": "Ui",
+        "last_name": "Login",
+        "email": f"ui.login{uuid4()}@example.com",
+        "username": f"ui_login_{uuid4()}",
+        "password": "SecurePass123!",
+        "confirm_password": "SecurePass123!"
+    }
+    
+    # Register user
+    register_via_ui(page, base_url, user_data)
+    
+    # Login user
+    page.goto(f"{base_url}/login")
+    page.fill("#username", user_data["username"])
+    page.fill("#password", user_data["password"])
+    with page.expect_response(lambda r: r.url.endswith("/auth/login")) as response_info:
+        page.click("button[type='submit']")
+    assert response_info.value.status == 200, f"Expected 200 but got {response_info.value.status}"
+    expect(page.locator("#successMessage")).to_contain_text("Login successful")
+    
+    # Token should be stored in localStorage as header.payload.signature
+    token = page.evaluate("localStorage.getItem('access_token')")
+    assert token is not None, "Access token was not stored in localStorage"
+    assert token.count(".") == 2, "Stored access token is not a valid JWT"
