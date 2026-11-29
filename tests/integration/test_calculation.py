@@ -1,5 +1,7 @@
 import pytest
 import uuid
+from fastapi.testclient import TestClient
+from app.main import app
 
 from app.models.calculation import (
     Calculation,
@@ -150,3 +152,146 @@ def test_invalid_inputs_for_division():
     division = Division(user_id=dummy_user_id(), inputs=[10])
     with pytest.raises(ValueError, match="Inputs must be a list with at least two numbers."):
         division.get_result()
+
+# ---------------------------------------------------------------------------
+# API Route Tests (in-process so app/main.py is included in coverage)
+# ---------------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def client():
+    with TestClient(app) as test_client:
+        yield test_client
+
+def make_user_data(prefix: str = "api") -> dict:
+    return {
+        "first_name": "Api",
+        "last_name": "User",
+        "email": f"{prefix}.{uuid.uuid4()}@example.com",
+        "username": f"{prefix}_{uuid.uuid4()}",
+        "password": "SecurePass123!",
+        "confirm_password": "SecurePass123!"
+    }
+
+def auth_headers(client: TestClient) -> dict:
+    """Registers a new user, logs in, and returns the bearer token header."""
+    user_data = make_user_data()
+    assert client.post("/auth/register", json=user_data).status_code == 201
+    login = client.post("/auth/login", json={
+        "username": user_data["username"],
+        "password": user_data["password"]
+    })
+    assert login.status_code == 200
+    return {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+# Test that every page route returns HTML
+@pytest.mark.parametrize("path", ["/", "/login", "/register", "/dashboard"])
+def test_api_pages_return_html(client, path):
+    response = client.get(path)
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+
+# Test the health endpoint
+def test_api_health(client):
+    response = client.get("/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+# Test registering the same user twice is rejected
+def test_api_register_duplicate_returns_400(client):
+    user_data = make_user_data()
+    assert client.post("/auth/register", json=user_data).status_code == 201
+    assert client.post("/auth/register", json=user_data).status_code == 400
+
+# Test registering with a weak password is rejected
+def test_api_register_weak_password_returns_422(client):
+    user_data = make_user_data()
+    user_data["password"] = user_data["confirm_password"] = "weakpass"
+    assert client.post("/auth/register", json=user_data).status_code == 422
+
+# Test login with the JSON endpoint
+def test_api_login_returns_tokens(client):
+    user_data = make_user_data()
+    client.post("/auth/register", json=user_data)
+    response = client.post("/auth/login", json={
+        "username": user_data["username"],
+        "password": user_data["password"]
+    })
+    assert response.status_code == 200
+    body = response.json()
+    assert body["token_type"] == "bearer"
+    assert body["access_token"] and body["refresh_token"]
+
+# Test login with a wrong password
+def test_api_login_wrong_password_returns_401(client):
+    user_data = make_user_data()
+    client.post("/auth/register", json=user_data)
+    response = client.post("/auth/login", json={
+        "username": user_data["username"],
+        "password": "WrongPass123!"
+    })
+    assert response.status_code == 401
+
+# Test the form-based token endpoint used by Swagger UI
+def test_api_token_endpoint(client):
+    user_data = make_user_data()
+    client.post("/auth/register", json=user_data)
+    good = client.post("/auth/token", data={
+        "username": user_data["username"],
+        "password": user_data["password"]
+    })
+    assert good.status_code == 200
+    assert good.json()["token_type"] == "bearer"
+    bad = client.post("/auth/token", data={
+        "username": user_data["username"],
+        "password": "WrongPass123!"
+    })
+    assert bad.status_code == 401
+
+# Test that calculation endpoints require a token
+def test_api_calculations_require_token(client):
+    assert client.get("/calculations").status_code == 401
+
+# Test browse, read, edit, and delete for a calculation
+def test_api_calculation_bread(client):
+    headers = auth_headers(client)
+    
+    # Create
+    created = client.post(
+        "/calculations",
+        json={"type": "multiplication", "inputs": [3, 4], "user_id": "ignored"},
+        headers=headers
+    )
+    assert created.status_code == 201
+    calc_id = created.json()["id"]
+    assert created.json()["result"] == 12
+    
+    # Browse
+    listed = client.get("/calculations", headers=headers)
+    assert listed.status_code == 200
+    assert any(c["id"] == calc_id for c in listed.json())
+    
+    # Read
+    assert client.get(f"/calculations/{calc_id}", headers=headers).status_code == 200
+    
+    # Edit
+    updated = client.put(f"/calculations/{calc_id}", json={"inputs": [5, 6]}, headers=headers)
+    assert updated.status_code == 200
+    assert updated.json()["result"] == 30
+    
+    # Delete
+    assert client.delete(f"/calculations/{calc_id}", headers=headers).status_code == 204
+    assert client.get(f"/calculations/{calc_id}", headers=headers).status_code == 404
+
+# Test that a malformed or unknown calculation id is handled
+def test_api_calculation_invalid_and_unknown_ids(client):
+    headers = auth_headers(client)
+    
+    # Malformed id
+    assert client.get("/calculations/not-a-uuid", headers=headers).status_code == 400
+    assert client.put("/calculations/not-a-uuid", json={"inputs": [1, 2]}, headers=headers).status_code == 400
+    assert client.delete("/calculations/not-a-uuid", headers=headers).status_code == 400
+    
+    # Unknown id
+    unknown = str(uuid.uuid4())
+    assert client.get(f"/calculations/{unknown}", headers=headers).status_code == 404
+    assert client.put(f"/calculations/{unknown}", json={"inputs": [1, 2]}, headers=headers).status_code == 404
+    assert client.delete(f"/calculations/{unknown}", headers=headers).status_code == 404
