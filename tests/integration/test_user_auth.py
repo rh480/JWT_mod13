@@ -1,10 +1,19 @@
 # tests/integration/test_user_auth.py
 
 import pytest
-from uuid import UUID
+from uuid import UUID, uuid4
 import pydantic_core
 from sqlalchemy.exc import IntegrityError
 from app.models.user import User
+import asyncio
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, patch
+from fastapi import HTTPException
+from jose import jwt
+from app.auth.jwt import create_token, decode_token
+from app.core.config import get_settings
+from app.schemas.token import TokenType
+from concurrent.futures import ThreadPoolExecutor
 
 def test_password_hashing(db_session, fake_user_data):
     """Test password hashing and verification functionality"""
@@ -194,3 +203,91 @@ def test_missing_password_registration(db_session):
     # Adjust the expected error message
     with pytest.raises(ValueError, match="Password must be at least 6 characters long"):
         User.register(db_session, test_data)
+
+# ---------------------------------------------------------------------------
+# JWT Token Tests
+# ---------------------------------------------------------------------------
+settings = get_settings()
+
+# Runs a coroutine in a separate thread, since the Playwright fixture keeps an event loop running
+def run_async(coro):
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        return executor.submit(asyncio.run, coro).result()
+
+# Test that an access token can be created and decoded
+def test_create_and_decode_access_token():
+    user_id = uuid4()
+    token = create_token(user_id, TokenType.ACCESS)
+
+    with patch("app.auth.jwt.is_blacklisted", new=AsyncMock(return_value=False)):
+        payload = run_async(decode_token(token, TokenType.ACCESS))
+
+    assert payload["sub"] == str(user_id)
+    assert payload["type"] == TokenType.ACCESS.value
+
+# Test that a refresh token can be created and decoded
+def test_create_and_decode_refresh_token():
+    token = create_token("some-user-id", TokenType.REFRESH)
+
+    with patch("app.auth.jwt.is_blacklisted", new=AsyncMock(return_value=False)):
+        payload = run_async(decode_token(token, TokenType.REFRESH))
+
+    assert payload["sub"] == "some-user-id"
+    assert payload["type"] == TokenType.REFRESH.value
+
+# Test that a custom expiration is used when provided
+def test_create_token_with_custom_expiration():
+    token = create_token("some-user-id", TokenType.ACCESS, expires_delta=timedelta(minutes=5))
+
+    with patch("app.auth.jwt.is_blacklisted", new=AsyncMock(return_value=False)):
+        payload = run_async(decode_token(token, TokenType.ACCESS))
+
+    assert 299 <= payload["exp"] - payload["iat"] <= 301
+
+# Test that an expired token is rejected
+def test_decode_token_expired():
+    token = create_token("some-user-id", TokenType.ACCESS, expires_delta=timedelta(seconds=-5))
+
+    with pytest.raises(HTTPException) as exc_info:
+        run_async(decode_token(token, TokenType.ACCESS))
+
+    assert exc_info.value.status_code == 401
+    assert exc_info.value.detail == "Token has expired"
+
+# Test that a token with the wrong type claim is rejected
+def test_decode_token_wrong_type():
+    token = jwt.encode(
+        {
+            "sub": "some-user-id",
+            "type": "refresh",
+            "jti": "abc123",
+            "exp": datetime.now(timezone.utc) + timedelta(minutes=5)
+        },
+        settings.JWT_SECRET_KEY,
+        algorithm=settings.ALGORITHM
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        run_async(decode_token(token, TokenType.ACCESS))
+
+    assert exc_info.value.status_code == 401
+    assert exc_info.value.detail == "Invalid token type"
+
+# Test that a blacklisted token is rejected
+def test_decode_token_revoked():
+    token = create_token("some-user-id", TokenType.ACCESS)
+
+    with patch("app.auth.jwt.is_blacklisted", new=AsyncMock(return_value=True)):
+        with pytest.raises(HTTPException) as exc_info:
+            run_async(decode_token(token, TokenType.ACCESS))
+
+    assert exc_info.value.status_code == 401
+    assert exc_info.value.detail == "Token has been revoked"
+
+# Test that a malformed token is rejected
+def test_decode_token_invalid():
+    with pytest.raises(HTTPException) as exc_info:
+        run_async(decode_token("not-a-token", TokenType.ACCESS))
+
+    assert exc_info.value.status_code == 401
+    assert exc_info.value.detail == "Could not validate credentials"
