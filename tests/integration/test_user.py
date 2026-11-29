@@ -14,6 +14,9 @@ from sqlalchemy.orm import sessionmaker
 from app.models.user import User
 from tests.conftest import create_fake_user, managed_db_session
 
+from pydantic import ValidationError
+from app.schemas.user import UserCreate, PasswordUpdate
+
 # Use the logger configured in conftest.py
 logger = logging.getLogger(__name__)
 
@@ -325,3 +328,54 @@ def test_error_handling():
             session.execute(text("INVALID SQL"))
     assert "INVALID SQL" in str(exc_info.value)
 
+# Helper to build valid user creation data
+def valid_user_create_data(**overrides):
+    data = {
+        "first_name": "Test",
+        "last_name": "User",
+        "email": "test.user@example.com",
+        "username": "testuser",
+        "password": "SecurePass123!",
+        "confirm_password": "SecurePass123!"
+    }
+    data.update(overrides)
+    return data
+
+# Test that valid data creates a user schema
+def test_user_create_valid():
+    user = UserCreate(**valid_user_create_data())
+    assert user.username == "testuser"
+
+# Test that mismatched passwords are rejected
+def test_user_create_passwords_do_not_match():
+    with pytest.raises(ValidationError, match="Passwords do not match"):
+        UserCreate(**valid_user_create_data(confirm_password="DifferentPass123!"))
+
+# Test that each password strength rule is enforced
+@pytest.mark.parametrize("password, message", [
+    ("securepass123!", "uppercase"),
+    ("SECUREPASS123!", "lowercase"),
+    ("SecurePass!!!!", "digit"),
+    ("SecurePass1234", "special character"),
+])
+def test_user_create_weak_password(password, message):
+    with pytest.raises(ValidationError, match=message):
+        UserCreate(**valid_user_create_data(password=password, confirm_password=password))
+
+# Test that a password update with mismatched confirmation is rejected
+def test_password_update_mismatch():
+    with pytest.raises(ValidationError, match="do not match"):
+        PasswordUpdate(
+            current_password="OldPass123!",
+            new_password="NewPass123!",
+            confirm_new_password="OtherPass123!"
+        )
+
+# Test that reusing the current password is rejected
+def test_password_update_same_as_current():
+    with pytest.raises(ValidationError, match="must be different"):
+        PasswordUpdate(
+            current_password="OldPass123!",
+            new_password="OldPass123!",
+            confirm_new_password="OldPass123!"
+        )
