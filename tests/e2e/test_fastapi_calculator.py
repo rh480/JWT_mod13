@@ -394,3 +394,50 @@ def test_ui_login_with_correct_credentials(page: Page, base_url: str):
     token = page.evaluate("localStorage.getItem('access_token')")
     assert token is not None, "Access token was not stored in localStorage"
     assert token.count(".") == 2, "Stored access token is not a valid JWT"
+
+# ---------------------------------------------------------------------------
+# Front-End Negative Tests (Playwright)
+# ---------------------------------------------------------------------------
+def test_ui_register_with_short_password(page: Page, base_url: str):
+    """
+    Test user registration via the UI with a password that is too short.
+    """
+    user_data = {
+        "first_name": "Ui",
+        "last_name": "Short",
+        "email": f"ui.short{uuid4()}@example.com",
+        "username": f"ui_short_{uuid4()}",
+        "password": "Ab1!",
+        "confirm_password": "Ab1!"
+    }
+    page.goto(f"{base_url}/register")
+    fill_registration_form(page, user_data)
+    page.click("button[type='submit']")
+    expect(page.locator("#errorMessage")).to_contain_text("at least 8 characters")
+    expect(page.locator("#successAlert")).to_be_hidden()
+
+def test_ui_login_with_wrong_password(page: Page, base_url: str):
+    """
+    Test the login functionality via the UI with a well-formed but incorrect password.
+    """
+    user_data = {
+        "first_name": "Ui",
+        "last_name": "Wrong",
+        "email": f"ui.wrong{uuid4()}@example.com",
+        "username": f"ui_wrong_{uuid4()}",
+        "password": "SecurePass123!",
+        "confirm_password": "SecurePass123!"
+    }
+    
+    # Register user
+    register_via_ui(page, base_url, user_data)
+    
+    # Login with a well-formed but incorrect password (401, not 422)
+    page.goto(f"{base_url}/login")
+    page.fill("#username", user_data["username"])
+    page.fill("#password", "WrongPass123!")
+    with page.expect_response(lambda r: r.url.endswith("/auth/login")) as response_info:
+        page.click("button[type='submit']")
+    assert response_info.value.status == 401, f"Expected 401 but got {response_info.value.status}"
+    expect(page.locator("#errorMessage")).to_contain_text("Invalid username or password")
+    assert page.evaluate("localStorage.getItem('access_token')") is None, "Token should not be stored on failed login"
