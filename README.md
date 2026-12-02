@@ -1,3 +1,30 @@
+# Module 12
+
+GitHub URL:
+https://github.com/rh480/JWT_mod13
+
+
+Dockerhub URL: 
+https://hub.docker.com/repository/docker/rh48/601_module13/general
+
+Screenshots:
+
+![GitHub Actions](/Screenshots/Mod13GithubActions.png)
+
+
+![Playwright Tests](/Screenshots/Mod13PlaywrightTestsSS.png)
+
+
+![Successful Register](/Screenshots/Mod13LoginSS.png)
+
+
+![Successful Login](/Screenshots/Mod13LoginSS.png)
+
+
+# Reflection
+The module really showed me how the front end and back end fit together and what happens between the layers. The browser form checks the inputs and sends JSON to the FastAPI endpoints, which return a token that the browser stores and sends as a Bearer header for later requests. The client side checks the email format to ensure the email is valid and the password length gives users feedback to keep track of what they typed, while the server-side Pydantic validation and bcrypt hashing make sure the password is secure. A client can always be bypassed so the two layers work together. The Playwright tests checked both valid and invalid test cases for registering and logging in successfully and confirming that a short or wrong password showed errors. One of my issues was that Playwright couldn’t find or launch Chromium on my local machine. I ended up reinstalling the browser and some of the libraries to resolve this. I also had some issues with my JWT verification tests due to the Playwright fixture keeping an event loop running and asyncio refusing to start. I also had some issues with the E2E tests calling the server in a separate process so the coverage report couldn’t see it. Adding the tests that call the app directly fixed the issues. I learned a lot more about testing across different layers which is a lot of debugging to ensure everything passes.
+
+
 # 📦 Project Setup
 
 ---
